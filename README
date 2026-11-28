@@ -1,0 +1,22 @@
+# Adaptive Online Course Recommendation Using TF-IDF and Cosine Similarity
+
+A lightweight, content-based course recommendation system and interactive web prototype built for **Adaptive Web Systems **. The system recommends relevant online courses from public catalog metadata using **TF-IDF vectorization** and **cosine similarity**, without requiring user accounts or prior interaction history.
+
+---
+
+## Project Overview
+
+- **Domain:** E-Learning / Online Education
+- **Recommendation Approach:** Content-based filtering (`TfidfVectorizer` with 1–2 n-grams + `cosine_similarity`)
+- **Interactive Prototype:** Streamlit + Plotly web application (`app.py`) and standalone evaluation script (`recommender.py`)
+
+---
+
+## Repository Structure
+
+```text
+Adaptive_Learning/
+├── app.py                     # Interactive Streamlit + Plotly web application
+├── recommender.py             # Standalone preprocessing, TF-IDF model, and Precision@K script
+├── udemy_course_data.csv      # Online course catalog dataset (3,683 raw rows -> 3,677 unique courses)
+└── README.md                  # Project documentation and setup guide
