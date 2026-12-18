@@ -1,6 +1,6 @@
 # Adaptive Online Course Recommendation Using TF-IDF and Cosine Similarity
 
-A lightweight, content-based course recommendation system and interactive web prototype built for **Adaptive Web Systems **. The system recommends relevant online courses from public catalog metadata using **TF-IDF vectorization** and **cosine similarity**, without requiring user accounts or prior interaction history.
+  built for **Adaptive Web Systems **. The system recommends relevant online courses from public catalog metadata using **TF-IDF vectorization** and **cosine similarity**, without requiring user accounts or prior interaction history.
 
 ---
 

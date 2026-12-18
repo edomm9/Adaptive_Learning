@@ -1,14 +1,21 @@
+import html
 from pathlib import Path
-import numpy as np
-import pandas as pd
+from urllib.parse import urlparse
 import plotly.express as px
 import streamlit as st
-from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+from recommender import (
+    build_tfidf_index,
+    compute_subject_match_precision_at_k,
+    load_and_clean_catalog,
+    rank_and_filter_courses,
+    recommend_by_query,
+    recommend_from_saved_courses,
+)
 
 st.set_page_config(page_title="Adaptive Course Recommender", page_icon="🎓", layout="wide")
 
-# Custom colorful styling
 st.markdown(
     """
     <style>
@@ -47,54 +54,57 @@ st.markdown(
 )
 
 
+def sanitize_url(raw_url: str) -> str:
+    """Allow only HTTP/HTTPS URLs and escape attributes safely."""
+    parsed = urlparse(str(raw_url).strip())
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return html.escape(str(raw_url).strip(), quote=True)
+    return "#"
+
+
 @st.cache_data
-def load_model():
+def load_pipeline_and_metrics():
     csv_path = Path(__file__).with_name("udemy_course_data.csv")
-    df = pd.read_csv(csv_path).drop_duplicates(subset=["course_id"]).copy()
-    for col in ["course_title", "subject", "level"]:
-        df[col] = df[col].astype(str).str.strip()
-
-    valid_levels = {"All Levels", "Beginner Level", "Intermediate Level", "Expert Level"}
-    df["level_clean"] = df["level"].where(df["level"].isin(valid_levels), "Other")
-    df["combined_text"] = (
-        df["course_title"] + " " + df["subject"] + " " + df["level_clean"]
-    ).str.lower()
-
-    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2), max_features=3000)
-    tfidf_matrix = vectorizer.fit_transform(df["combined_text"])
-    return df, vectorizer, tfidf_matrix
+    df = load_and_clean_catalog(csv_path)
+    vectorizer, tfidf_matrix = build_tfidf_index(df)
+    metrics = compute_subject_match_precision_at_k(df, tfidf_matrix, ks=(5, 10))
+    return df, vectorizer, tfidf_matrix, metrics
 
 
-df, vectorizer, tfidf_matrix = load_model()
+try:
+    df, vectorizer, tfidf_matrix, metrics = load_pipeline_and_metrics()
+except (FileNotFoundError, ValueError) as exc:
+    st.error(f"Failed to load catalog dataset: {exc}")
+    st.stop()
 
-# Session state for liked/bookmarked courses
 if "liked_courses" not in st.session_state:
     st.session_state.liked_courses = []
 
-# Gradient Header
 st.markdown(
     """
     <div class="hero-banner">
-        <h1>Adaptive E-Learning Course Recommender</h1>
+        <h1>🎓 Adaptive E-Learning Course Recommender</h1>
         <p>Personalized course discovery powered by TF-IDF & Cosine Similarity • SWEG6016</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# Top KPI Cards
+# Dynamic, cached evaluation KPIs
+p5 = metrics[5]
+p10 = metrics[10]
 k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("Total Courses", f"{len(df):,}")
-k2.metric("Subjects", df["subject"].nunique())
-k3.metric("Precision@5", "97.90%")
-k4.metric("Precision@10", "97.54%")
-k5.metric("Saved Courses", len(st.session_state.liked_courses))
+k1.metric("📚 Total Courses", f"{len(df):,}")
+k2.metric("🧭 Subjects", df["subject"].nunique())
+k3.metric("🎯 Subject-match Precision@5", f"{p5:.4f} ({p5 * 100:.2f}%)")
+k4.metric("📈 Subject-match Precision@10", f"{p10:.4f} ({p10 * 100:.2f}%)")
+k5.metric("❤️ Saved Courses", len(st.session_state.liked_courses))
 
-# Sidebar Controls
+# Sidebar Controls (Metadata Filters & Mode Selection)
 st.sidebar.header("🎛️ Learner Profile & Filters")
 mode = st.sidebar.radio(
     "Recommendation Mode",
-    ["🔍 Keyword / Goal Search", "✨ Similar to a Course", "Based on Saved Courses"],
+    ["🔍 Keyword / Goal Search", "✨ Similar to a Course", "❤️ Based on Saved Courses"],
 )
 
 subjects = sorted(df["subject"].unique())
@@ -104,69 +114,90 @@ level_filter = st.sidebar.multiselect("Difficulty Level", levels, default=levels
 max_price = st.sidebar.slider("Max Price ($)", 0, int(df["price"].max()), int(df["price"].max()), step=5)
 top_n = st.sidebar.slider("Recommendations to Show", 3, 12, 5)
 
-# Compute similarity scores based on chosen mode
+empty_query_prompt = False
+
 if mode == "🔍 Keyword / Goal Search":
     presets = [
         "python web development beginner",
         "financial modeling investment banking",
         "guitar chords music theory",
-        "photoshop logo graphic design",
     ]
     chosen_preset = st.selectbox("Quick Topic Presets (or type your own below):", ["Custom Query"] + presets)
     default_q = "python web development beginner" if chosen_preset == "Custom Query" else chosen_preset
     query = st.text_input("What do you want to learn?", value=default_q)
-    q_vec = vectorizer.transform([query.lower()])
-    scores = cosine_similarity(q_vec, tfidf_matrix).ravel()
+    if not query or not query.strip():
+        empty_query_prompt = True
+        results = df.iloc[0:0].copy()
+    else:
+        results = recommend_by_query(
+            df=df,
+            vectorizer=vectorizer,
+            tfidf_matrix=tfidf_matrix,
+            query=query,
+            subjects=subject_filter,
+            levels=level_filter,
+            max_price=max_price,
+            top_n=top_n,
+        )
 
 elif mode == "✨ Similar to a Course":
     selected_title = st.selectbox("Pick a course you enjoyed:", df["course_title"].tolist())
     pos = df.index.get_loc(df[df["course_title"] == selected_title].index[0])
     scores = cosine_similarity(tfidf_matrix[pos], tfidf_matrix).ravel()
     scores[pos] = -1.0
+    results = rank_and_filter_courses(
+        df=df,
+        scores=scores,
+        subjects=subject_filter,
+        levels=level_filter,
+        max_price=max_price,
+        top_n=top_n,
+    )
 
 else:
     if not st.session_state.liked_courses:
-        st.info("Save at least one course using the '🤍 Save' button on any card to build your profile!")
-        scores = np.zeros(len(df))
+        st.info("Save at least one course using the '🤍 Save to Profile' button on any card to build your profile!")
+        results = df.iloc[0:0].copy()
     else:
-        liked_mask = df["course_title"].isin(st.session_state.liked_courses).values
-        user_vec = np.asarray(tfidf_matrix[liked_mask].mean(axis=0))
-        scores = cosine_similarity(user_vec, tfidf_matrix).ravel()
-        scores[liked_mask] = -1.0
+        results = recommend_from_saved_courses(
+            df=df,
+            tfidf_matrix=tfidf_matrix,
+            saved_titles=st.session_state.liked_courses,
+            subjects=subject_filter,
+            levels=level_filter,
+            max_price=max_price,
+            top_n=top_n,
+        )
 
-# Filter & rank results
-results = df.copy()
-results["similarity"] = np.round(scores, 4)
-results = results[
-    (results["similarity"] > 0)
-    & (results["subject"].isin(subject_filter))
-    & (results["level_clean"].isin(level_filter))
-    & (results["price"] <= max_price)
-].sort_values(by="similarity", ascending=False).head(top_n)
-
-# Tabs for Recommendations vs Interactive Visual Analytics
-tab1, tab2, tab3 = st.tabs(["Personalized Recommendations", "Analytics", "Saved Profile"])
+tab1, tab2, tab3 = st.tabs(["🚀 Personalized Recommendations", "📊 Interactive Analytics", "❤️ Saved Profile"])
 
 with tab1:
-    if results.empty:
+    if empty_query_prompt:
+        st.info("Enter a topic, skill, or learning goal above (for example, 'python web development') to see recommendations.")
+    elif results.empty:
         st.warning("No matching courses found. Try widening your filters or changing your search terms.")
     else:
         left_col, right_col = st.columns([1.35, 1])
         with left_col:
             st.subheader(f"Top {len(results)} Matches")
-            for idx, row in results.iterrows():
+            for _, row in results.iterrows():
                 sim_pct = round(row["similarity"] * 100, 1)
-                price_tag = "FREE" if row["price"] == 0 else f"${row['price']}"
+                price_tag = "FREE" if row["price"] == 0 else f"${int(row['price'])}"
+                safe_title = html.escape(str(row["course_title"]))
+                safe_subject = html.escape(str(row["subject"]))
+                safe_level = html.escape(str(row["level_clean"]))
+                safe_url = sanitize_url(row["url"])
+
                 st.markdown(
                     f"""
                     <div class="course-card">
                         <div style="font-size:1.05rem; font-weight:700; margin-bottom:0.35rem;">
-                            <a href="{row['url']}" target="_blank" style="text-decoration:none; color:#1E1B4B;">
-                                {row['course_title']} ↗
+                            <a href="{safe_url}" target="_blank" rel="noopener noreferrer" style="text-decoration:none; color:#1E1B4B;">
+                                {safe_title} ↗
                             </a>
                         </div>
-                        <span class="badge badge-subj">{row['subject']}</span>
-                        <span class="badge badge-lvl">{row['level_clean']}</span>
+                        <span class="badge badge-subj">{safe_subject}</span>
+                        <span class="badge badge-lvl">{safe_level}</span>
                         <span class="badge badge-sim">Match: {sim_pct}% ({row['similarity']})</span>
                         <div style="margin-top:0.5rem; font-size:0.88rem; color:#4B5563;">
                             💰 <b>{price_tag}</b> &nbsp;•&nbsp; 👥 <b>{row['num_subscribers']:,}</b> subscribers &nbsp;•&nbsp; ⭐ <b>{row['num_reviews']:,}</b> reviews
@@ -209,7 +240,7 @@ with tab2:
             names="Subject",
             values="Courses",
             hole=0.45,
-            title="Course Share by Subject",
+            title=f"Course Share by Subject (n = {len(df):,})",
             color_discrete_sequence=px.colors.qualitative.Vivid,
         )
         st.plotly_chart(fig_subj, use_container_width=True)
@@ -230,10 +261,13 @@ with tab2:
 with tab3:
     st.subheader("Your Adaptive User Profile")
     if not st.session_state.liked_courses:
-        st.write("No courses saved yet. Click **🤍 Save to Profile** under any recommended course, then switch the sidebar mode to **❤️ Based on Saved Courses** to generate profile-driven recommendations!")
+        st.write(
+            "No courses saved yet. Click **🤍 Save to Profile** under any recommended course, "
+            "then switch the sidebar mode to **❤️ Based on Saved Courses** to generate profile-driven recommendations!"
+        )
     else:
         for title in st.session_state.liked_courses:
             st.write(f"• **{title}**")
-        if st.button("Clear Saved Courses"):
+        if st.button("🗑️ Clear Saved Courses"):
             st.session_state.liked_courses = []
             st.rerun()
