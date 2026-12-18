@@ -6,9 +6,9 @@
 
 ## Project Overview
 
-- **Domain:** E-Learning / Online Education
-- **Recommendation Approach:** Content-based filtering (`TfidfVectorizer` with 1–2 n-grams + `cosine_similarity`)
-- **Interactive Prototype:** Streamlit + Plotly web application (`app.py`) and standalone evaluation script (`recommender.py`)
+**Domain:** E-Learning / Online Education
+**Recommendation Approach:** Content-based filtering (`TfidfVectorizer` with 1–2 n-grams + `cosine_similarity`)
+**Interactive Prototype:** Streamlit + Plotly web application (`app.py`) and standalone evaluation script (`recommender.py`)
 
 ---
 
